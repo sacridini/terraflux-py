@@ -670,7 +670,19 @@ def _knearest(ga, gb, k, max_distance, own):
     return i[order], j[order], dist[order], rank[order]
 
 
-def nearest(a, b=None, max_distance=None, k=1, distance_col="distance", suffix="_2", out=None):
+def _same_value(ga, gb, by):
+    """The places in each layer of the features with each value of the column ``by`` that both have."""
+    names = (by, by) if isinstance(by, str) else by
+    if not isinstance(names, (tuple, list)) or len(names) != 2:
+        raise ValueError(f"by must be a column of both layers or a pair of columns, not {by!r}")
+    for df, name, what in ((ga, names[0], "a"), (gb, names[1], "b")):
+        if name not in df.columns or name == df.geometry.name:
+            raise ValueError(f"by: {what} has no column {name!r}")
+    left, right = (df.groupby(name, sort=False).indices for df, name in ((ga, names[0]), (gb, names[1])))
+    return [(np.sort(at), np.sort(right[v])) for v, at in left.items() if v in right]
+
+
+def nearest(a, b=None, max_distance=None, k=1, distance_col="distance", suffix="_2", out=None, by=None):
     """Each feature of ``a`` with the attributes of the nearest feature of ``b`` and the distance to it.
 
     One row per feature of ``a``, in its order. The distance is planar, in the CRS units of ``a``, written in the
@@ -691,11 +703,16 @@ def nearest(a, b=None, max_distance=None, k=1, distance_col="distance", suffix="
     a duplicate at distance 0 counts). The columns of the neighbour get ``suffix`` as all of them are in ``a``. With
     ``k=1`` this is FRAGSTATS's ENN, the Euclidean nearest-neighbour distance between patches (column ``distance``).
 
+    ``by`` names a column of both layers (or a pair of names, that of ``a`` and that of ``b``): only the features of
+    ``b`` with the same value count as neighbours, everything else as above. ``nearest(patches, by="class")`` is the
+    ENN of every patch within its class. A feature whose value is missing, or is not in ``b``, has no neighbour.
+
     PostGIS: ``ORDER BY a.geom <-> b.geom LIMIT k`` (a lateral join); GeoPandas: ``sjoin_nearest``;
     QGIS: "Join attributes by nearest".
 
     >>> tf.vector.nearest(houses, hospitals, max_distance=5000)      # doctest: +SKIP
     >>> tf.vector.nearest(patches, k=3)                              # doctest: +SKIP
+    >>> tf.vector.nearest(patches, by="class")                       # doctest: +SKIP
     """
     import pandas as pd
 
@@ -709,7 +726,9 @@ def nearest(a, b=None, max_distance=None, k=1, distance_col="distance", suffix="
     else:
         ga, gb = _load(a, b)
     rank = None
-    if k == 1 and not own:
+    if by is not None:
+        groups = _same_value(ga, gb, by)
+    if k == 1 and not own and by is None:
         idx, dist = _nearest(_geoms(ga), _geoms(gb))
         if max_distance is not None:
             far = ~(dist <= max_distance)
@@ -717,7 +736,15 @@ def nearest(a, b=None, max_distance=None, k=1, distance_col="distance", suffix="
             dist = np.where(far, np.nan, dist)
         left = ga
     else:
-        i, j, d, r = _knearest(_geoms(ga), _geoms(gb), int(k), max_distance, own)
+        if by is None:
+            i, j, d, r = _knearest(_geoms(ga), _geoms(gb), int(k), max_distance, own)
+        else:  # each value on its own: the places of its features grow, so ties still go to the lowest
+            ja, jb = _geoms(ga), _geoms(gb)
+            found = [(at, bt, _knearest(ja[at], jb[bt], int(k), max_distance, own)) for at, bt in groups]
+            i = np.concatenate([np.empty(0, np.int64), *(at[f[0]] for at, _, f in found)])
+            j = np.concatenate([np.empty(0, np.int64), *(bt[f[1]] for _, bt, f in found)])
+            d = np.concatenate([np.empty(0), *(f[2] for *_, f in found)])
+            r = np.concatenate([np.empty(0, np.int64), *(f[3] for *_, f in found)])
         n = len(ga)
         has = np.zeros(n, dtype=bool)
         has[i] = True

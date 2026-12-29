@@ -2,6 +2,7 @@
 """tf.vector: predicates, selection by location, joins and nearest, against geopandas and by hand."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import terraflux as tf
@@ -298,6 +299,37 @@ def test_nearest_own_layer_excludes_self_by_index():
     assert len(lone) == 1 and np.isnan(lone["distance"][0])
     ref = _brute(g, g, 1, own=True)
     assert [d[0] for _, d in ref] == r["distance"].tolist()
+
+
+def test_nearest_by_is_each_class_on_its_own():
+    rng = np.random.default_rng(3)
+    n = 60
+    g = gpd.GeoDataFrame({"id": np.arange(n), "cls": rng.choice(["x", "y", "z"], n)},
+                         geometry=gpd.points_from_xy(rng.integers(0, 12, n), rng.integers(0, 12, n)), crs=CRS)
+    h = g.sample(frac=0.7, random_state=1).reset_index(drop=True)
+    for other in (None, h):
+        for k in (1, 3):
+            r = tf.vector.nearest(g, other, k=k, by="cls")
+            assert (r["cls"] == r["cls_2"]).all()
+            parts = [tf.vector.nearest(g[g.cls == c], None if other is None else other[other.cls == c], k=k)
+                     for c in "xyz"]
+            ref = pd.concat(parts).sort_values(["id"] + (["rank"] if k > 1 else []), kind="stable")
+            pd.testing.assert_frame_equal(pd.DataFrame(r.drop(columns="geometry")),
+                                          pd.DataFrame(ref.drop(columns="geometry")).reset_index(drop=True))
+
+
+def test_nearest_by_names_missing_values_and_errors():
+    a = gpd.GeoDataFrame({"c": ["x", "y", None]}, geometry=[Point(0, 0), Point(1, 0), Point(2, 0)], crs=CRS)
+    b = gpd.GeoDataFrame({"kind": ["y", "x", None]}, geometry=[Point(0, 0), Point(9, 0), Point(2, 0)], crs=CRS)
+    r = tf.vector.nearest(a, b, by=("c", "kind"))
+    assert r["distance"].tolist()[:2] == [9.0, 1.0] and np.isnan(r["distance"][2])
+    far = tf.vector.nearest(a, b, by=("c", "kind"), max_distance=5)
+    assert np.isnan(far["distance"][0]) and far["distance"][1] == 1.0
+    lone = tf.vector.nearest(a, by="c")  # one feature of each class
+    assert len(lone) == 3 and lone["distance"].isna().all()
+    for bad in ("nope", ("c", "nope"), ("c",), 3, "geometry"):
+        with pytest.raises(ValueError):
+            tf.vector.nearest(a, b, by=bad)
 
 
 def test_nearest_k1_unchanged():

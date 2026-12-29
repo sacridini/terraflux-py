@@ -19,6 +19,8 @@ in a new major version.
   `--userns=keep-id`), with a home, cache and configuration it can write; tini as its init (`docker stop` and Ctrl+C
   reach Python); the version, title and documentation in its labels; `--build-arg BUILD_JOBS=N` caps the compiler's
   parallel jobs.
+- `tf.vector.nearest(by=)`: the nearest among the features with the same value of a column (of each layer, or a pair of
+  names); without a second layer, `by="class"` is FRAGSTATS's ENN within each class.
 
 ### Fixed
 - `tf.fos_change`: a connectivity of 0 is foreground (GuidosToolbox's foreground is 0 to 100, its rare class 0 to 9);
