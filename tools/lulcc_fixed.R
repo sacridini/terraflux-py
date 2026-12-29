@@ -10,7 +10,13 @@
 #   differences, as CLUE-S defines it; everything else (the jitter drawn per
 #   non-NA suitability in column order, the first class of highest
 #   suitability, the passes and the iteration variables) is the C code step
-#   for step.
+#   for step. When no pass meets the demand, the C code gives the last one;
+#   here the one closest to it (the smallest largest difference, then the
+#   smallest mean, then the latest).
+# - autoconvert (src/autoconvert.c) looks at the rules before the mask, so a
+#   restricted cell whose own class the rules no longer allow is converted,
+#   although the manual says the mask's cells "are not allowed to change".
+#   Here a restricted cell keeps its class.
 # - Updating a NeighbRasterStack keeps only the last class's map
 #   (`maps <- eval(cl)` for `maps[[i]] <- eval(cl)`), so neighbourhood rules
 #   on more than one class stop with an error.
@@ -31,6 +37,7 @@ clues_fixed <- function(tprob, map0.vals, demand, categories, jitter.f, scale.f,
   nok <- sum(ok)
   iter <- rep(0, ncode)
   count <- 0
+  kept <- NULL
   repeat {
     pprob <- tprob
     u <- runif(nok)
@@ -52,12 +59,14 @@ clues_fixed <- function(tprob, map0.vals, demand, categories, jitter.f, scale.f,
       if (maxd < a) maxd <- a
       aved <- aved + a / ncode
     }
+    if (!(maxd > max.diff || aved > ave.diff)) return(as.integer(categories[ix]))
+    if (is.null(kept) || maxd < kept$maxd || (maxd == kept$maxd && aved <= kept$aved))
+      kept <- list(ix = ix, maxd = maxd, aved = aved)
     if (count >= max.iter) break
     iter <- iter + diff * scale.f
     count <- count + 1
-    if (!(maxd > max.diff || aved > ave.diff)) break
   }
-  as.integer(categories[ix])
+  as.integer(categories[kept$ix])
 }
 utils::assignInNamespace(".clues", clues_fixed, "lulcc")
 
@@ -90,3 +99,20 @@ ordered_fixed <- function(tprob, map0.vals, demand, categories, order, stochasti
 }
 attr(ordered_fixed, "fixed") <- ordered_orig
 utils::assignInNamespace(".ordered", ordered_fixed, "lulcc")
+
+convert_orig <- utils::getFromNamespace(".autoConvert", "lulcc")
+if (!is.null(attr(convert_orig, "fixed"))) convert_orig <- attr(convert_orig, "fixed")
+convert_fixed <- function(x, prob, categories, mask = NULL, ...) {
+  out <- convert_orig(x = x, prob = prob, categories = categories, mask = mask, ...)
+  if (!is.null(mask)) {
+    vals <- rep(NA, length(x))
+    vals[out$ix] <- out$vals
+    restricted <- !is.na(mask) & mask == 0
+    vals[restricted] <- x[restricted]
+    out$ix <- which(!is.na(vals))
+    out$vals <- vals[out$ix]
+  }
+  out
+}
+attr(convert_fixed, "fixed") <- convert_orig
+utils::assignInNamespace(".autoConvert", convert_fixed, "lulcc")

@@ -64,7 +64,9 @@ std::vector<double> auto_convert(const double* x, const double* prob, std::int64
     std::vector<double> out(static_cast<std::size_t>(ncell), kNaN);
     lsm::parallel_for(ncell >= kParallelCells, ncell, [&](i64 i) {
         const double* p = prob + static_cast<std::size_t>(i) * static_cast<std::size_t>(ncode);
-        if (std::isnan(p[lu[static_cast<std::size_t>(i)]])) {
+        if (mask[i] == 0) {
+            out[static_cast<std::size_t>(i)] = x[i];
+        } else if (std::isnan(p[lu[static_cast<std::size_t>(i)]])) {
             // the first largest suitability; lulcc starts the search at -1
             int arg = 0;
             double best = -std::numeric_limits<double>::infinity();
@@ -76,8 +78,6 @@ std::vector<double> auto_convert(const double* x, const double* prob, std::int64
                 }
             }
             out[static_cast<std::size_t>(i)] = best > -1 ? classes[arg] : x[i];
-        } else if (mask[i] == 0) {
-            out[static_cast<std::size_t>(i)] = x[i];
         }
     });
     return out;

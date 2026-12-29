@@ -158,3 +158,23 @@ def test_out_of_fold_random_folds_and_stacking(inputs):
     assert np.isfinite(oof).all()
     stacked = LogisticRegression().fit(oof[:, None], data.y)
     assert stacked.coef_[0, 0] > 0
+
+
+@pytest.mark.parametrize("wrap", [lambda m: m, lambda m: make_pipeline(m)])
+def test_the_folds_take_the_final_models_feature_classes(inputs, wrap):
+    # 83 presences give lqph, a fold's two thirds of them would give lqh by themselves
+    occ, env = inputs
+    data = tf.sdm.prepare(occ, env, clean=False, background=400, folds=False)
+    final = "lqph" if data.n_presences >= 80 else "lqh"
+    k = 3 if final == "lqph" else int(np.ceil(data.n_presences / 5))
+    folds = np.where(data.y == 1, np.cumsum(data.y == 1) % k + 1, 0)
+    data = data.with_folds(folds)
+    model = wrap(tf.sdm.MaxNet())
+    res = tf.sdm.fit(data, {"m": model})
+    fixed = tf.sdm.fit(data, {"m": wrap(tf.sdm.MaxNet(classes=final))})
+    pd.testing.assert_frame_equal(res.metrics, fixed.metrics)
+    pd.testing.assert_frame_equal(res.predictions, fixed.predictions)
+    inner = model if isinstance(model, tf.sdm.MaxNet) else model.steps[-1][1]
+    assert inner.classes == "default"  # the model given is left as it was
+    fitted = res.models["m"]
+    assert (fitted if isinstance(fitted, tf.sdm.MaxNet) else fitted.steps[-1][1]).feature_classes_ == final

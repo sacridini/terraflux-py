@@ -26,7 +26,10 @@ struct CluesResult {
 // its iteration variable (the first in case of ties; a cell with none keeps
 // its class), and moves the iteration variables by scale * (demand -
 // allocated) until the largest absolute difference is at most max_diff and
-// their mean at most mean_diff, or after max_iter passes.
+// their mean at most mean_diff, or after max_iter passes. When no pass meets
+// the demand, the one closest to it is given (the smallest largest difference,
+// then the smallest mean, then the latest), with its differences; lulcc gives
+// the last pass, which may be far from it while the variables oscillate.
 CluesResult clues_allocate(const double* tprob, const double* landuse, std::int64_t ncell, const double* demand,
                            const double* codes, int ncode, double jitter, double scale, double max_iter,
                            double max_diff, double mean_diff, nlm::RRng& rng);

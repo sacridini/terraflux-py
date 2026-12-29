@@ -14,6 +14,7 @@ import xarray as xr
 from .._save import Saveable
 from ._data import SDMData
 from ._evaluate import boyce, evaluate, omission_rate
+from ._maxnet import MaxNet, default_classes
 
 __all__ = ["SDMResult", "fit", "importance", "predict", "response_curves"]
 
@@ -51,6 +52,20 @@ def _fit_one(model, X: pd.DataFrame, y: np.ndarray, w):
         m.fit(X, y, **{arg: w})
     else:
         m.fit(X, y)
+    return m
+
+
+def _for_folds(model, y: np.ndarray):
+    """The model to fit on the folds: a MaxNet's default feature classes (also within a Pipeline) are those of all
+    the presences, as the final model's. By each fold's own presences a fold could get fewer classes, and the scores
+    would be those of another model."""
+    m = _clone(model)
+    parts = [m]
+    if hasattr(m, "get_params"):
+        parts += list(m.get_params(deep=True).values())
+    for part in parts:
+        if isinstance(part, MaxNet) and part.classes == "default":
+            part.classes = default_classes(int(np.sum(np.asarray(y) == 1)))
     return m
 
 
@@ -258,7 +273,9 @@ def fit(data: SDMData, models=None, *, cv: bool = True, on=None) -> SDMResult:
         ``fit`` takes ``sample_weight`` get ``data.sample_weight`` (in a
         scikit-learn Pipeline, its last step does).
     cv
-        Cross-validate on ``data.folds`` (when there are folds).
+        Cross-validate on ``data.folds`` (when there are folds). A :class:`MaxNet`
+        with the default feature classes takes in every fold those of all the
+        presences, as the final model.
     on
         ``tf.helpers()``: fit the models on the folds here and on the helpers of this
         computer's group (:mod:`terraflux.parallel`), with the same scores; the models
@@ -295,11 +312,12 @@ def fit(data: SDMData, models=None, *, cv: bool = True, on=None) -> SDMResult:
     X, y, w = data.X, data.y, data.sample_weight
     rows = []
     oof = None
+    on_folds = {name: _for_folds(model, y) for name, model in models.items()}
     if cv and data.folds is not None and on is not None:
-        rows, oof = _folds_on(on, models, data)
+        rows, oof = _folds_on(on, on_folds, data)
     elif cv and data.folds is not None:
         oof = pd.DataFrame({name: np.full(len(y), np.nan) for name in models})
-        for name, model in models.items():
+        for name, model in on_folds.items():
             for k, (train, test) in enumerate(data.cv, start=1):
                 m = _fit_one(model, X.iloc[train], y[train], None if w is None else w[train])
                 pred = np.full(len(y), np.nan)

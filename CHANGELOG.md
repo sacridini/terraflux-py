@@ -21,6 +21,16 @@ in a new major version.
   parallel jobs.
 
 ### Fixed
+- `tf.fos_change`: a connectivity of 0 is foreground (GuidosToolbox's foreground is 0 to 100, its rare class 0 to 9);
+  it was taken as missing, so the gains, losses and the common foreground left those cells out.
+- `tf.simulate` (CLUE and ordered allocations): a restricted cell keeps its class whatever the rules say. As in lulcc,
+  the cells whose own class the conversion matrix or the neighbourhood rules no longer allowed were converted, restricted
+  or not, against lulcc's own manual (cells "that are not allowed to change").
+- `tf.simulate.CLUE`: when no pass meets the demand, the one closest to it is kept, with its differences. lulcc keeps
+  the last one, which with a `scale` too large for the map may be the whole map of one class.
+- `tf.sdm.fit`: with `MaxNet`'s default feature classes, the models of the folds take those of all the presences, as the
+  final model's. Each fold took them by its own presences, so with 80 to 120 or so the scores could be those of a simpler
+  model than the one mapped.
 - `terraflux-py slurm` run inside the Apptainer image wrote a script whose tasks called the container's own Python
   (`/usr/local/bin/python`) on the compute node, outside the container: every task failed at once. `--submit` inside
   a container now says to run `sbatch` outside it.

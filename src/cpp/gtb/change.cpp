@@ -332,8 +332,8 @@ FOSChangeResult compute_fos_change(
         const u8 v1 = fos1.px[static_cast<std::size_t>(i)];
         const u8 v2 = fos2.px[static_cast<std::size_t>(i)];
 
-        if (v1 == 102 || v2 == 102 || v1 == 255 || v2 == 255 || v1 == 0 || v2 == 0) {
-            // Missing
+        if (v1 == 102 || v2 == 102 || v1 == 255 || v2 == 255) {
+            // Missing (0 is a foreground pixel with no connectivity: GTB's foreground is 0 to 100)
             res.change_map.px[static_cast<std::size_t>(i)] = 254;
             continue;
         }

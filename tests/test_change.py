@@ -209,3 +209,13 @@ def test_dimension_mismatch():
 
     with pytest.raises(ValueError, match="Input rasters must have identical dimensions"):
         simple_change(t1, t2)
+
+
+def test_fos_change_counts_a_connectivity_of_zero():
+    # 0 is foreground with no connectivity (GTB's foreground is 0 to 100, its rare class 0 to 9), not missing
+    before = np.array([[0, 0, 0, 101, 102, 20]], dtype=np.uint8)
+    after = np.array([[0, 30, 101, 0, 0, 0]], dtype=np.uint8)
+    res = fos_change(before, after)
+    np.testing.assert_array_equal(res.change_map, [[100, 70, 251, 250, 254, 120]])
+    assert (res.fg_gain, res.fg_loss, res.forcom) == (1, 1, 3)
+    assert res.matrix_6x6.to_numpy().sum() == 3 and res.matrix_6x6.iloc[0, 0] == 1

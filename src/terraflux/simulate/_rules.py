@@ -82,7 +82,9 @@ class Rules:
         allocations (not by the ordered one, as in lulcc).
     restrictions
         Map of restricted cells (``True`` or non-zero: the cell keeps its
-        class), lulcc's mask with the opposite convention.
+        class, whatever the other rules say), lulcc's mask with the opposite
+        convention. lulcc converts the restricted cells whose class the rules
+        no longer allow, against its own manual.
     history
         Map of the steps each cell has had its class (default 1 everywhere,
         as lulcc), updated at each step: +1 where the class stays, 0 where

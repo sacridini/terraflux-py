@@ -90,6 +90,9 @@ def test_auto_convert():
     out = auto_convert(x, prob, classes, mask=np.array([1, 0, 1, 1]))
     # own class not allowed -> the most suitable one; restricted -> stays; nothing allowed -> stays; free: none
     np.testing.assert_array_equal(out, [3, 1, 2, nan])
+    # restricted and its own class not allowed: it stays (lulcc converts it)
+    out = auto_convert(x, prob, classes, mask=np.array([0, 0, 0, 0]))
+    np.testing.assert_array_equal(out, x)
 
 
 def test_neighbourhood_threshold():
@@ -159,6 +162,21 @@ def test_restricted_cells_and_history():
     assert (sim.history[~np.isnan(land)] <= 3).all()
 
 
+@pytest.mark.parametrize("allocation", [tf.simulate.CLUE(max_diff=30, mean_diff=30),
+                                        tf.simulate.Ordered([1, 2], stochastic=False)])
+def test_restricted_cells_stay_under_the_neighbourhood_rules(allocation):
+    land, pot, demand = _toy()
+    restricted = np.zeros(land.shape, dtype=bool)
+    restricted[5:15, 5:20] = True
+    near = tf.simulate.Neighbourhood({1: 0.7})  # class 1 fails it in many cells, restricted ones too
+    sim = tf.simulate.Model(pot, demand, allocation,
+                            tf.simulate.Rules(restrictions=restricted, neighbourhood=near)).run(land, seed=1)
+    final = sim.maps.values[-1]
+    np.testing.assert_array_equal(final[restricted], land[restricted])
+    free = ~restricted & ~np.isnan(land)
+    assert (final[free] != land[free]).any()
+
+
 def test_ordered_unmet_demand_warns():
     land, pot, demand = _toy()
     allowed = np.array([[1, 0], [1, 1]])  # nothing may become class 2
@@ -175,6 +193,21 @@ def test_clue_max_iter_warns():
     with pytest.warns(UserWarning, match="did not meet the demand"):
         sim = model.run(land, seed=2)
     assert (sim.steps["iterations"] == 6).all()
+
+
+def test_clue_keeps_the_pass_closest_to_the_demand():
+    # a scale so large that the iteration variables swing the whole map from one class to the other
+    land, pot, demand = _toy()
+    gaps = []
+    for passes in range(8):
+        model = tf.simulate.Model(pot, demand, tf.simulate.CLUE(scale=1.0, max_iter=passes, max_diff=0, mean_diff=0))
+        with pytest.warns(UserWarning, match="closest one is kept"):
+            sim = model.run(land, seed=2)
+        got = np.array([np.sum(sim.maps.values[1] == c) for c in (1, 2)])
+        gap = np.abs(got - demand.at(1, [1, 2])).max()
+        assert gap == sim.steps["max_diff"].iloc[0]  # the differences told are those of the map given
+        gaps.append(gap)
+    assert all(b <= a for a, b in zip(gaps, gaps[1:]))  # more passes never give a worse map
 
 
 def test_model_errors():

@@ -30,7 +30,8 @@ class CLUE:
     scale
         Step of the iteration variables per cell of difference.
     max_iter
-        Passes before giving up (the allocation of the last pass is kept).
+        Passes before giving up (the allocation of the pass closest to the
+        demand is kept; lulcc keeps the last one).
     max_diff, mean_diff
         Largest and mean absolute difference between demand and allocation
         (cells) accepted. lulcc averages the signed differences, which add
@@ -53,7 +54,7 @@ class CLUE:
         info = {k: r[k] for k in ("iterations", "converged", "max_diff", "mean_diff")}
         if not info["converged"]:
             warnings.warn(f"the allocation did not meet the demand in {self.max_iter} iterations (largest "
-                          f"difference {info['max_diff']:g} cells): the last one is kept", stacklevel=4)
+                          f"difference {info['max_diff']:g} cells): the closest one is kept", stacklevel=4)
         return r["allocation"], info
 
 

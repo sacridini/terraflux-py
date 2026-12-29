@@ -789,8 +789,10 @@
   "r": {
    "r": "R version 4.4.2 (2024-10-31 ucrt)",
    "versions": {
+    "MuMIn": "1.48.19",
     "OpenLand": "1.0.5",
     "diffeR": "0.0.8",
+    "lme4": "2.0.1",
     "lulcc": "1.0.4",
     "raster": "3.6.31",
     "terra": "1.9.50"

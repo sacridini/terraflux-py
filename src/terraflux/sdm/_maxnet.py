@@ -35,6 +35,11 @@ def _label(value) -> str:
     return str(value)
 
 
+def default_classes(n_presences: int) -> str:
+    """maxnet's default feature classes for a number of presences."""
+    return "l" if n_presences < 10 else "lq" if n_presences < 15 else "lqh" if n_presences < 80 else "lqph"
+
+
 class MaxNet(_Classifier, _Base):
     """Maxent fitted as R's maxnet does it, natively: the same model, faster.
 

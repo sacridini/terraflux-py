@@ -33,6 +33,9 @@ CluesResult clues_allocate(const double* tprob, const double* landuse, std::int6
     double count = 0;
     int passes = 0;
     double maxd = 0, aved = 0;
+    // the pass closest to the demand, kept when none meets it (lulcc keeps the last)
+    std::vector<double> best;
+    double best_max = 0, best_mean = 0;
     do {
         ++passes;
         for (std::size_t k = 0; k < total_cells; ++k) {
@@ -63,12 +66,23 @@ CluesResult clues_allocate(const double* tprob, const double* landuse, std::int6
             if (maxd < a) maxd = a;
             aved = aved + a / ncode;
         }
+        if (!(maxd > max_diff || aved > mean_diff)) break;
+        if (best.empty() || maxd < best_max || (maxd == best_max && aved <= best_mean)) {
+            best = out.allocation;
+            best_max = maxd;
+            best_mean = aved;
+        }
         if (count >= max_iter) break;
         for (int j = 0; j < ncode; ++j) iter[j] = (iter[j] + diff[j] * scale);
         count += 1;
-    } while (maxd > max_diff || aved > mean_diff);
+    } while (true);
     out.iterations = passes;
     out.converged = !(maxd > max_diff || aved > mean_diff);
+    if (!out.converged) {
+        out.allocation = std::move(best);
+        maxd = best_max;
+        aved = best_mean;
+    }
     out.max_diff = maxd;
     out.mean_diff = aved;
     return out;

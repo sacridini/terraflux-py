@@ -24,10 +24,12 @@ std::vector<double> allow_matrix(const double* x, const std::int64_t* hist, std:
                                  int ncode, const double* cd, const std::int64_t* rules);
 
 // lulcc's autoconvert: the class each cell is forced to take this step (NaN:
-// none). A cell whose own class is no longer allowed (NaN suitability) takes
-// the class of highest suitability (the first in case of ties; its own class
-// when no suitability is above -1); a restricted cell (mask 0) keeps its
-// class. prob: ncell x ncode.
+// none). A restricted cell (mask 0) keeps its class, whatever the rules say:
+// lulcc looks at the rules first, and converts the restricted cells whose own
+// class they no longer allow, against its own manual ("cells that are not
+// allowed to change"). Another cell whose own class is no longer allowed (NaN
+// suitability) takes the class of highest suitability (the first in case of
+// ties; its own class when no suitability is above -1). prob: ncell x ncode.
 std::vector<double> auto_convert(const double* x, const double* prob, std::int64_t ncell, const double* classes,
                                  int ncode, const std::int64_t* mask);
 
