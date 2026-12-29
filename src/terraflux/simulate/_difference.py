@@ -327,7 +327,10 @@ def difference_resolutions(comp, ref, *, factor: int = 2, percent: bool = True, 
     At the original resolution the cross-tabulation of the two maps; at
     ``factor``, ``factor²``... cells per side (up to the larger side of the
     map) the composite cross-tabulation (:func:`composite_matrix`). Shift
-    shrinks as the resolution coarsens; quantity does not change.
+    shrinks as the resolution coarsens; quantity does not change while the
+    blocks are whole. Every block weighs the same, however many cells it
+    has, so quantity does change where blocks are cut by the map's edge or
+    by missing cells.
 
     Parameters
     ----------
