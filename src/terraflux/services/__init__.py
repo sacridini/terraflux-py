@@ -41,6 +41,10 @@ Typical use::
     em = tf.services.emissions(tf.load_raster("lulc_2000_2010_2020.tif"), {1: 150, 2: 10, 3: 40},
                                regrowth={3: {"max": 120, "rate": 0.05}})
     em.periods                                 # emissions and removals of land change, t CO2 per period
+
+    cr = tf.services.carbon_release(maps, {1: {"above_ground": 120, "soil": 60}, 2: {"above_ground": 5, "soil": 50}},
+                                    "vmd0055", until=2050)
+    cr.years                                   # what the changes commit and what is released, year by year
 """
 
 from ._carbon import Carbon, carbon, valuation_constant
@@ -49,10 +53,12 @@ from ._emissions import Emissions, emissions
 from ._habitat import HabitatQuality, habitat_quality
 from ._ndr import NDR, ndr
 from ._pollination import Pollination, pollination
+from ._release import CarbonRelease, carbon_release
 from ._sdr import SDR, sdr
 from ._swy import SeasonalWaterYield, seasonal_water_yield
 from ._water import WaterYield, water_yield
 
-__all__ = ["Carbon", "CoastalVulnerability", "Emissions", "HabitatQuality", "NDR", "Pollination", "SDR",
-           "SeasonalWaterYield", "WaterYield", "carbon", "coastal_vulnerability", "emissions", "habitat_quality",
-           "ndr", "pollination", "sdr", "seasonal_water_yield", "valuation_constant", "water_yield"]
+__all__ = ["Carbon", "CarbonRelease", "CoastalVulnerability", "Emissions", "HabitatQuality", "NDR", "Pollination",
+           "SDR", "SeasonalWaterYield", "WaterYield", "carbon", "carbon_release", "coastal_vulnerability",
+           "emissions", "habitat_quality", "ndr", "pollination", "sdr", "seasonal_water_yield",
+           "valuation_constant", "water_yield"]
