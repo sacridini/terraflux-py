@@ -19,6 +19,9 @@ in a new major version.
   `--userns=keep-id`), with a home, cache and configuration it can write; tini as its init (`docker stop` and Ctrl+C
   reach Python); the version, title and documentation in its labels; `--build-arg BUILD_JOBS=N` caps the compiler's
   parallel jobs.
+- `tf.hydro.remove_barriers`: the dams, weirs and culverts to remove (or to treat, with `pass_after`) under a budget. The
+  best set for every cost up to it, for the potamodromous or the diadromous DCI, by dynamic programming on the river's
+  tree; `gap` is 0 when the sets are proven the best.
 - `tf.services.carbon_release`: the emissions of land change over the years, pool by pool. What a pool loses is committed
   in the year of the change and released at once, in equal parts over some years or by a rate of decay (or in shares of
   these), with the schedule of Verra's VMD0055 by name; `until` follows the emissions the past changes left behind.

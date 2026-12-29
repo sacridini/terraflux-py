@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from bisect import bisect_left
 from dataclasses import dataclass
 
 import numpy as np
@@ -21,8 +22,8 @@ from ..surface._grid import read_surface
 from ._basins import _cells_lonlat, _down, _points
 from ._flow import _cells, _d8, _read
 
-__all__ = ["DCI", "Catchments", "NetworkReach", "Upstream", "along_network", "centrality", "dci", "network_distance",
-           "snap_points", "upstream", "upstream_catchment"]
+__all__ = ["DCI", "BarrierRemoval", "Catchments", "NetworkReach", "Upstream", "along_network", "centrality", "dci",
+           "network_distance", "remove_barriers", "snap_points", "upstream", "upstream_catchment"]
 
 _STATS = ("count", "sum", "mean", "min", "max", "std")
 
@@ -955,6 +956,57 @@ def _passabilities(points, n: int, default: float) -> tuple[np.ndarray, np.ndarr
     return up, down
 
 
+def _cut(dem, streams, barriers, weights, passability, snap, flats, extent, crs, band, nodata):
+    """The network cut at the barriers: the network, its grid, the stream cells, the barriers' places, cells and
+    passabilities, the segment of each cell, the cell of the barrier below each segment (None at a mouth) and the
+    segments."""
+    net = _Net(dem, flats, extent, crs, band, nodata)
+    n = net.s.shape[0] * net.s.shape[1]
+    on = _stream_cells(net.on_grid(streams, "streams")) & net.valid
+    w = None if weights is None else np.nan_to_num(net.on_grid(weights, "weights"), nan=0.0)
+    xy = _points(barriers, net.s)
+    pass_u, pass_d = _passabilities(barriers, len(xy), float(passability))
+    distance = _snap_distance(snap, net.s)
+    g = _Grid(net.s)
+    at = g.snap(xy, on, distance)
+    lost = np.nonzero(at < 0)[0]
+    if lost.size:
+        warnings.warn(f"barrier(s) {', '.join(str(i + 1) for i in lost)} farther than {distance} from the streams: "
+                      "left out", stacklevel=5)
+    down = net.down
+    # the segments: one above each barrier's cell (barriers on one cell are one), one at each mouth of the network
+    seed = np.zeros(n, dtype=np.int64)
+    barrier_cell: list[int | None] = []
+    for k in at[at >= 0]:
+        if seed[k] == 0:
+            barrier_cell.append(int(k))
+            seed[k] = len(barrier_cell)
+    nxt_on = np.where(down >= 0, on[np.maximum(down, 0)], False)
+    for k in np.nonzero(on & (seed == 0) & ((down < 0) | ~nxt_on))[0]:
+        barrier_cell.append(None)
+        seed[k] = len(barrier_cell)
+    label = net.label(seed)
+    m = len(barrier_cell)
+    seg = _Segments([None] * m, np.zeros(m), np.ones(m), np.ones(m))
+    k = np.nonzero(on & (label > 0))[0]
+    seg.weight = np.bincount(label[k] - 1, weights=net.step[k] * (1.0 if w is None else w[k]), minlength=m)
+    gone = []
+    for s, cell in enumerate(barrier_cell):
+        if cell is None:
+            continue
+        b = down[cell]
+        here = np.nonzero(at == cell)[0]
+        if b >= 0 and on[b] and label[b] > 0:
+            seg.below[s] = int(label[b]) - 1
+            seg.up[s] = np.prod(pass_u[here])
+            seg.down[s] = np.prod(pass_d[here])
+        else:
+            gone.extend(str(j + 1) for j in here)
+    if gone:
+        warnings.warn(f"barrier(s) {', '.join(gone)} at the mouth of the network: nothing below them", stacklevel=5)
+    return net, g, on, xy, at, pass_u, pass_d, label, barrier_cell, seg
+
+
 @threaded
 def dci(dem, streams, barriers, *, weights=None, passability: float = 0.0, direction: str = "symmetric",
         snap: float | None = None, flats: bool = True, extent=None, crs=None, band=None, nodata=None) -> DCI:
@@ -1012,50 +1064,9 @@ def dci(dem, streams, barriers, *, weights=None, passability: float = 0.0, direc
     if direction not in ("symmetric", "asymmetric"):
         raise ValueError(f"direction must be 'symmetric' or 'asymmetric', not {direction!r}")
     symmetric = direction == "symmetric"
-    net = _Net(dem, flats, extent, crs, band, nodata)
-    n = net.s.shape[0] * net.s.shape[1]
-    on = _stream_cells(net.on_grid(streams, "streams")) & net.valid
-    w = None if weights is None else np.nan_to_num(net.on_grid(weights, "weights"), nan=0.0)
-    xy = _points(barriers, net.s)
-    pass_u, pass_d = _passabilities(barriers, len(xy), float(passability))
-    distance = _snap_distance(snap, net.s)
-    g = _Grid(net.s)
-    at = g.snap(xy, on, distance)
-    lost = np.nonzero(at < 0)[0]
-    if lost.size:
-        warnings.warn(f"barrier(s) {', '.join(str(i + 1) for i in lost)} farther than {distance} from the streams: "
-                      "left out", stacklevel=2)
-    down = net.down
-    # the segments: one above each barrier's cell (barriers on one cell are one), one at each mouth of the network
-    seed = np.zeros(n, dtype=np.int64)
-    barrier_cell: list[int | None] = []
-    for k in at[at >= 0]:
-        if seed[k] == 0:
-            barrier_cell.append(int(k))
-            seed[k] = len(barrier_cell)
-    nxt_on = np.where(down >= 0, on[np.maximum(down, 0)], False)
-    for k in np.nonzero(on & (seed == 0) & ((down < 0) | ~nxt_on))[0]:
-        barrier_cell.append(None)
-        seed[k] = len(barrier_cell)
-    label = net.label(seed)
+    net, g, on, xy, at, pass_u, pass_d, label, barrier_cell, seg = _cut(
+        dem, streams, barriers, weights, passability, snap, flats, extent, crs, band, nodata)
     m = len(barrier_cell)
-    seg = _Segments([None] * m, np.zeros(m), np.ones(m), np.ones(m))
-    k = np.nonzero(on & (label > 0))[0]
-    seg.weight = np.bincount(label[k] - 1, weights=net.step[k] * (1.0 if w is None else w[k]), minlength=m)
-    gone = []
-    for s, cell in enumerate(barrier_cell):
-        if cell is None:
-            continue
-        b = down[cell]
-        here = np.nonzero(at == cell)[0]
-        if b >= 0 and on[b] and label[b] > 0:
-            seg.below[s] = int(label[b]) - 1
-            seg.up[s] = np.prod(pass_u[here])
-            seg.down[s] = np.prod(pass_d[here])
-        else:
-            gone.extend(str(j + 1) for j in here)
-    if gone:
-        warnings.warn(f"barrier(s) {', '.join(gone)} at the mouth of the network: nothing below them", stacklevel=2)
     mouth = seg.mouths()
     base = seg.dci(symmetric)
     reach = seg.reach(symmetric)
@@ -1107,3 +1118,318 @@ def dci(dem, streams, barriers, *, weights=None, passability: float = 0.0, direc
     shape = net.s.shape
     return DCI(table, _geo(attrs, moved, net.s), net.s.raster(segments.reshape(shape), "segments"),
                net.s.raster(reached.reshape(shape), "reach"))
+
+
+# -- the barriers to remove under a budget ------------------------------------------------------------------------------
+
+@dataclass
+class BarrierRemoval(Saveable):
+    """The sets of barriers whose removal gains the most (:func:`remove_barriers`).
+
+    Attributes
+    ----------
+    curve : pandas.DataFrame
+        The best set of every cost up to the budget, from no removal on, each better than
+        the ones before: ``cost``, ``removed`` (how many barriers), ``dci``
+        (the objective, 0 to 100) and ``gain`` (its rise over no removal).
+    barriers : geopandas.GeoDataFrame
+        The barriers moved onto the streams, their attributes and
+        ``removed`` (1 in the best set of the budget, else 0) and
+        ``first_cost`` (the cost of the first set of the curve that has it;
+        NaN when none does).
+    table : pandas.DataFrame
+        A row per network with barriers: ``network``, ``barriers``,
+        ``removed``, ``cost``, ``dci_p``, ``dci_d`` and the same after the
+        removals of the budget, ``dci_p_after`` and ``dci_d_after``.
+    gap : float
+        How far the sets may be from the best, percent of the objective: 0,
+        they are proven the best.
+    """
+
+    curve: pd.DataFrame
+    barriers: object
+    table: pd.DataFrame
+    gap: float = 0.0
+
+
+def _undominated(cost, vals) -> np.ndarray:
+    """The rows no other beats: none costs as little or less and is as good or better in every value (of equal rows,
+    the first). In the order of their cost."""
+    order = np.lexsort((*(-vals[:, c] for c in range(vals.shape[1] - 1, -1, -1)), cost))
+    v = vals[order]
+    k = v.shape[1]
+    if k == 1:
+        best = np.maximum.accumulate(v[:, 0])
+        return order[np.concatenate([[True], v[1:, 0] > best[:-1]])] if len(v) else order
+    if k == 2:    # a staircase: first values growing, second ones falling
+        xs: list[float] = []
+        ys: list[float] = []
+        keep = []
+        for r, (x, y) in enumerate(v.tolist()):
+            at = bisect_left(xs, x)
+            if at < len(xs) and ys[at] >= y:
+                continue
+            end = at + 1 if at < len(xs) and xs[at] == x else at
+            start = at
+            while start > 0 and ys[start - 1] <= y:
+                start -= 1
+            xs[start:end] = [x]
+            ys[start:end] = [y]
+            keep.append(r)
+        return order[keep]
+    kept, rows = np.empty((0, k)), []
+    for at in range(0, len(v), 4096):
+        left = np.arange(at, min(at + 4096, len(v)))
+        strong = kept[np.argsort(-kept[:, -1], kind="stable")]    # those of the most pairs beat the most
+        for b in range(0, len(strong), 128):
+            if not len(left):
+                break
+            left = left[~np.all(strong[b:b + 128, None] >= v[left], axis=2).any(axis=0)]
+        new = np.empty((len(left), k))
+        m = 0
+        for r in left:
+            if not np.all(new[:m] >= v[r], axis=1).any():
+                new[m] = v[r]
+                m += 1
+                rows.append(r)
+        kept = np.concatenate([kept, new[:m]])
+    return order[rows]
+
+
+class _Sets:
+    """Sets of removals under a budget: their costs, the values that count upstream (the last one the pairs) and the
+    barriers of each, a bit each. ``f`` and ``g``: the factors within which the values and the pairs are the best."""
+
+    def __init__(self, cost, vals, bits, f=1.0, g=1.0):
+        self.cost, self.vals, self.bits, self.f, self.g = cost, vals, bits, f, g
+
+    def take(self, rows):
+        return _Sets(self.cost[rows], self.vals[rows], self.bits[rows], self.f, self.g)
+
+    def pruned(self, limit: int):
+        out = self.take(_undominated(self.cost, self.vals))
+        if len(out.cost) <= limit:
+            return out
+        # near twins: the cheapest of the sets whose values are within a factor 1 + eps, the smallest eps that will do
+        with np.errstate(divide="ignore"):
+            logs = np.log(out.vals)
+
+        def cheapest(eps):
+            _, first = np.unique(np.floor(logs / np.log1p(eps)), axis=0, return_index=True)
+            return np.sort(first)    # the rows are by cost: the first of a cell is its cheapest
+
+        low, high = -9.0, 1.0    # powers of ten
+        for _ in range(12):
+            mid = (low + high) / 2
+            if len(cheapest(10.0**mid)) <= limit:
+                high = mid
+            else:
+                low = mid
+        eps = 10.0**high
+        out = out.take(cheapest(eps))
+        out.f, out.g = out.f * (1 + eps), out.g * (1 + eps)
+        return out
+
+
+def _best_sets(seg, cost, after_up, after_down, budget, symmetric, objective, limit):
+    """The undominated sets of the segments' barriers (the one below each) to remove, by the river's tree: from the
+    headwaters down, each segment joins the sets of the branches above it. Exact while no more than ``limit`` sets
+    are kept at a segment (:meth:`_Sets.pruned`)."""
+    n = len(seg.below)
+    words = max(1, (n + 63) // 64)
+    pairs = objective == "potamodromous"
+    # the values: what reaches a segment from above it, what it reaches there (one, when symmetric) and the pairs
+    k = (2 if symmetric else 3) if pairs else 1
+
+    def cross(s, up, down):
+        both = up * down
+        a = (both if symmetric else down), (both if symmetric else up)
+        return np.array([a[0], 1.0] if k == 2 else [*a, 1.0] if k == 3 else [a[1]])
+
+    def join(a, b):
+        i, j = np.nonzero(a.cost[:, None] + b.cost[None, :] <= budget)
+        va, vb = a.vals[i], b.vals[j]
+        v = va + vb
+        if k == 2:
+            v[:, 1] += 2.0 * va[:, 0] * vb[:, 0]
+        elif k == 3:
+            v[:, 2] += va[:, 0] * vb[:, 1] + vb[:, 0] * va[:, 1]
+        f = max(a.f, b.f)
+        return _Sets(a.cost[i] + b.cost[j], v, a.bits[i] | b.bits[j], f, max(a.g, b.g, a.f * b.f if pairs else f))
+
+    start = [_Sets(np.zeros(1), np.array([[w, w * w] if k == 2 else [w, w, w * w] if k == 3 else [w]]),
+                   np.zeros((1, words), dtype=np.uint64)) for w in seg.weight]
+    whole = _Sets(np.zeros(1), np.zeros((1, 1)), np.zeros((1, words), dtype=np.uint64))
+    for s in seg.order():
+        own, start[s] = start[s], None
+        b = seg.below[s]
+        if b is None:    # the networks do not meet: their values add up
+            end = _Sets(own.cost, own.vals[:, -1:], own.bits, own.g, own.g)
+            i, j = np.nonzero(whole.cost[:, None] + end.cost[None, :] <= budget)
+            g = max(whole.g, end.g)
+            whole = _Sets(whole.cost[i] + end.cost[j], whole.vals[i] + end.vals[j], whole.bits[i] | end.bits[j], g,
+                          g).pruned(limit)
+            continue
+        kept = _Sets(own.cost, own.vals * cross(s, seg.up[s], seg.down[s]), own.bits, own.f, own.g)
+        if np.isfinite(cost[s]):
+            ok = own.cost + cost[s] <= budget
+            bits = own.bits[ok].copy()
+            bits[:, s // 64] |= np.uint64(1) << np.uint64(s % 64)
+            kept = _Sets(np.concatenate([own.cost, own.cost[ok] + cost[s]]),
+                         np.concatenate([kept.vals, own.vals[ok] * cross(s, after_up[s], after_down[s])]),
+                         np.concatenate([own.bits, bits]), own.f, own.g)
+        start[b] = join(start[b], kept.pruned(limit)).pruned(limit)
+    return whole
+
+
+@threaded
+def remove_barriers(dem, streams, barriers, budget: float, *, cost: str | None = "cost",
+                    objective: str = "potamodromous", after: str | None = "pass_after", weights=None,
+                    passability: float = 0.0, direction: str = "symmetric", snap: float | None = None,
+                    max_sets: int = 2000, flats: bool = True, extent=None, crs=None, band=None,
+                    nodata=None) -> BarrierRemoval:
+    """The barriers to remove from a river network under a budget: the set that gains the most connectivity.
+
+    :func:`dci` ranks the barriers by what each gives alone; together they give
+    more or less than the sum (two dams in a row are worth little one without
+    the other). This finds the best *set* for every cost up to the budget, by
+    dynamic programming on the river's tree: from the headwaters to the mouth,
+    each segment keeps the sets of removals above it that no other beats in
+    cost, reach and connected pairs. The sets are proven the best (``gap`` 0)
+    unless a segment has more than ``max_sets`` of them, when near twins are
+    thinned out and ``gap`` bounds what may have been lost.
+
+    Parameters
+    ----------
+    dem, streams, barriers, weights, passability, direction, snap
+        As :func:`dci`.
+    budget
+        The most the removals may cost together.
+    cost
+        The column of ``barriers`` with each one's cost; a barrier whose cost
+        is missing cannot be removed. ``None``, or ``"cost"`` when there is no
+        such column: 1 each, the budget being a number of barriers.
+    objective
+        ``"potamodromous"``: the chance that a fish can swim between two points
+        of the river (DCIp); ``"diadromous"``: between the mouth and a point
+        (DCId), for species that come from the sea. With several networks, that
+        of all of them together: the connected pairs over all pairs within a
+        network, or the length reached from the mouths over the total.
+    after
+        The column with a barrier's passability once treated, each way (a fish
+        ladder instead of a removal); 1 without the column or a value.
+    max_sets
+        The most sets kept at a segment.
+    flats, extent, crs, band, nodata
+        As :func:`stream_links`.
+
+    Returns
+    -------
+    BarrierRemoval
+
+    References
+    ----------
+    Cote, D., Kehler, D. G., Bourne, C., & Wiersma, Y. F. (2009). A new measure
+    of longitudinal connectivity for stream networks. Landscape Ecology, 24(1),
+    101-113.
+
+    Examples
+    --------
+    >>> import geopandas as gpd, numpy as np, terraflux as tf
+    >>> dem = np.array([[20, 9 - i, 20] for i in range(8)], float)
+    >>> st = tf.hydro.streams(tf.hydro.flow_accumulation(dem), 2)
+
+    three impassable dams along a river of 8 cells; the best one to remove, the best two:
+
+    >>> dams = gpd.GeoDataFrame({"cost": [2.0, 1.0, 1.0]}, geometry=gpd.points_from_xy([1.5] * 3, [5.5, 4.5, 1.5]))
+    >>> r = tf.hydro.remove_barriers(dem, st, dams, budget=2)
+    >>> r.curve.round(2).to_numpy().tolist()
+    [[0.0, 0.0, 31.25, 0.0], [1.0, 1.0, 40.62, 9.38], [2.0, 2.0, 53.12, 21.88]]
+    >>> r.barriers["removed"].tolist()
+    [0, 1, 1]
+    """
+    if direction not in ("symmetric", "asymmetric"):
+        raise ValueError(f"direction must be 'symmetric' or 'asymmetric', not {direction!r}")
+    if objective not in ("potamodromous", "diadromous"):
+        raise ValueError(f"objective must be 'potamodromous' or 'diadromous', not {objective!r}")
+    if not (np.isfinite(budget) and budget >= 0):
+        raise ValueError("the budget must be 0 or more")
+    if max_sets < 2:
+        raise ValueError("max_sets must be 2 or more")
+    symmetric = direction == "symmetric"
+    names = barriers.columns if hasattr(barriers, "columns") else ()
+    if cost is not None and cost != "cost" and cost not in names:
+        raise ValueError(f"the barriers have no column {cost!r}")
+    if after is not None and after != "pass_after" and after not in names:
+        raise ValueError(f"the barriers have no column {after!r}")
+    net, g, _, xy, at, pass_u, pass_d, _, barrier_cell, seg = _cut(
+        dem, streams, barriers, weights, passability, snap, flats, extent, crs, band, nodata)
+    each = barriers[cost].to_numpy(np.float64) if cost in names else np.ones(len(xy))
+    if np.any(each < 0):
+        raise ValueError("a cost must be 0 or more")
+    treated = barriers[after].to_numpy(np.float64) if after in names else np.ones(len(xy))
+    treated = np.where(np.isnan(treated), 1.0, treated)
+    if np.any((treated < 0) | (treated > 1)):
+        raise ValueError("a passability is between 0 and 1")
+    # barriers on one cell are each on its own: a segment without length between one and the next
+    m = len(barrier_cell)
+    owner = np.full(m, -1)    # the barrier below each segment
+    below, extra = list(seg.below), []
+    for s, cell in enumerate(barrier_cell):
+        here = np.nonzero(at == cell)[0] if cell is not None and below[s] is not None else []
+        if not len(here):
+            continue
+        owner[s] = here[0]
+        for i in here[1:]:
+            extra.append((s, i))
+    for s, i in extra:    # s -> its barrier -> a new segment -> barrier i -> what was below
+        below.append(below[s])
+        below[s] = len(below) - 1
+        owner = np.append(owner, i)
+    n = len(below)
+    real = owner >= 0
+    pick = np.maximum(owner, 0)
+    chain = _Segments(below, np.concatenate([seg.weight, np.zeros(n - m)]), np.where(real, pass_u[pick], 1.0)
+                      if len(xy) else np.ones(n), np.where(real, pass_d[pick], 1.0) if len(xy) else np.ones(n))
+    price = np.where(real, each[pick], np.nan) if len(xy) else np.full(n, np.nan)
+    better = np.where(real, treated[pick], 1.0) if len(xy) else np.ones(n)
+    sets = _best_sets(chain, price, np.maximum(better, chain.up), np.maximum(better, chain.down), float(budget),
+                      symmetric, objective, int(max_sets))
+    mouth = chain.mouths()
+    total = np.bincount(mouth, weights=chain.weight, minlength=n)
+    scale = (total ** 2).sum() if objective == "potamodromous" else total.sum()
+    value = 100.0 * sets.vals[:, 0] / scale if scale > 0 else np.full(len(sets.cost), np.nan)
+    chosen = np.zeros((len(sets.cost), n), dtype=bool)
+    for s in range(n):
+        chosen[:, s] = (sets.bits[:, s // 64] >> np.uint64(s % 64)) & np.uint64(1) == 1
+    curve = pd.DataFrame({"cost": sets.cost, "removed": chosen.sum(axis=1), "dci": value, "gain": value - value[0]})
+    removed, first = np.zeros(len(xy), dtype=np.int64), np.full(len(xy), np.nan)
+    for s in np.nonzero(real)[0]:
+        removed[owner[s]] = int(chosen[-1, s])
+        used = np.nonzero(chosen[:, s])[0]
+        if used.size:
+            first[owner[s]] = sets.cost[used[0]]
+    before = chain.dci(symmetric)
+    last = chosen[-1]
+    chain.up = np.where(last, np.maximum(better, chain.up), chain.up)
+    chain.down = np.where(last, np.maximum(better, chain.down), chain.down)
+    then = chain.dci(symmetric)
+    rows = []
+    for mo in sorted({mouth[s] for s in np.nonzero(real)[0]}):
+        own = np.nonzero(real & (np.asarray(mouth) == mo))[0]
+        gone = own[last[own]]
+        rows.append([mo + 1, len(own), len(gone), price[gone].sum(), *before[mo], *then[mo]])
+    table = pd.DataFrame(rows, columns=["network", "barriers", "removed", "cost", "dci_p", "dci_d", "dci_p_after",
+                                        "dci_d_after"], dtype=np.float64)
+    attrs = _attributes(barriers)
+    attrs["removed"] = removed
+    attrs["first_cost"] = first
+    import geopandas as gpd
+
+    cx, cy = g.centre(np.maximum(at, 0))
+    moved = gpd.points_from_xy(np.where(at >= 0, cx, xy[:, 0]), np.where(at >= 0, cy, xy[:, 1]))
+    gap = 100.0 * (sets.g - 1.0)
+    if gap > 0:
+        warnings.warn(f"more than {max_sets} sets at a segment: the ones given may be up to {gap:.2g} % from the best "
+                      "(raise max_sets)", stacklevel=3)
+    return BarrierRemoval(curve, _geo(attrs, moved, net.s), table, gap)

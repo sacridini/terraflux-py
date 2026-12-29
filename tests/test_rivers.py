@@ -432,3 +432,108 @@ def test_a_dam_splits_the_river_and_its_removal_is_ranked(dems):
     assert close(out.reach.values.ravel()[outlet], reach0) and close(row["dci_d"], reach0)
     with pytest.raises(ValueError, match="passability"):
         H.dci(dem, st, barriers.assign(passability=[2.0, 0.5]), **kw)
+
+
+# -- the barriers to remove under a budget ----------------------------------------------------------------------------
+
+def _random_tree(rng):
+    """A random river of up to 9 segments (now and then two rivers), its barriers' passabilities and costs."""
+    n = int(rng.integers(2, 10))
+    below = [None] + [int(rng.integers(0, i)) if rng.random() < 0.9 else None for i in range(1, n)]
+    weight = rng.integers(0, 6, n).astype(float) if rng.random() < 0.4 else rng.random(n) * 10
+    up, down = (np.where(rng.random(n) < 0.4, 0.0, rng.random(n)) for _ in range(2))
+    after = np.where(rng.random(n) < 0.7, 1.0, rng.random(n))
+    cost = rng.integers(1, 5, n).astype(float) if rng.random() < 0.5 else rng.random(n) * 5
+    fixed = np.array([b is None for b in below]) | (rng.random(n) < 0.1)
+    return below, weight, up, down, np.maximum(after, up), np.maximum(after, down), np.where(fixed, np.nan, cost)
+
+
+@pytest.mark.parametrize("symmetric", [True, False])
+@pytest.mark.parametrize("objective", ["potamodromous", "diadromous"])
+def test_the_sets_of_removals_are_the_best_of_all_subsets(symmetric, objective):
+    from itertools import combinations
+
+    from terraflux.hydro._rivers import _best_sets, _Segments
+
+    rng = np.random.default_rng(17)
+    for _ in range(40):
+        below, weight, up, down, au, ad, cost = _random_tree(rng)
+        budget = float(np.nansum(cost) * rng.random())
+        got = _best_sets(_Segments(below, weight, up, down), cost, au, ad, budget, symmetric, objective, 10**6)
+        assert got.g == 1
+        free = np.nonzero(np.isfinite(cost))[0]
+        every = []
+        for k in range(len(free) + 1):
+            for c in combinations(free, k):
+                c = list(c)
+                if cost[c].sum() > budget:
+                    continue
+                u, d = up.copy(), down.copy()
+                u[c], d[c] = au[c], ad[c]
+                reach = _Segments(below, weight, u, d).reach(symmetric)
+                value = (weight @ reach if objective == "potamodromous"
+                         else sum(reach[i] for i, b in enumerate(below) if b is None))
+                every.append((cost[c].sum(), value))
+        every = np.array(every)
+        for price, value in zip(got.cost, got.vals[:, 0], strict=True):
+            assert close(value, every[every[:, 0] <= price + 1e-9, 1].max())
+        assert close(got.vals[-1, 0], every[:, 1].max())
+        assert (np.diff(got.cost) > 0).all() and (np.diff(got.vals[:, 0]) > 0).all()
+
+
+def test_thinned_sets_are_within_their_gap():
+    from terraflux.hydro._rivers import _best_sets, _Segments
+
+    rng = np.random.default_rng(4)
+    n = 40
+    below = [None] + [int(rng.integers(max(0, i - 6), i)) for i in range(1, n)]
+    seg = _Segments(below, rng.random(n), np.zeros(n), np.zeros(n))
+    cost = np.concatenate([[np.nan], rng.random(n - 1)])
+    one = np.ones(n)
+    exact, few = (_best_sets(seg, cost, one, one, 4.0, True, "potamodromous", k) for k in (10**6, 20))
+    assert exact.g == 1 < few.g
+    assert exact.vals[-1, 0] / few.g <= few.vals[-1, 0] <= exact.vals[-1, 0]
+
+
+def _river_with_dams(**columns):
+    import geopandas as gpd
+
+    dem = np.array([[20, 9 - i, 20] for i in range(8)], float)
+    st = H.streams(H.flow_accumulation(dem), 2)
+    n = len(next(iter(columns.values())))
+    return dem, st, gpd.GeoDataFrame(columns, geometry=gpd.points_from_xy([1.5] * n, [5.5, 4.5, 1.5, 1.5][:n]))
+
+
+def test_remove_barriers_agrees_with_dci():
+    dem, st, dams = _river_with_dams(cost=[2.0, 1.0, 1.0, 3.0], passability=[0.0, 0.2, 0.5, 0.1])
+    for direction in ("symmetric", "asymmetric"):
+        for objective, column in (("potamodromous", "dci_p"), ("diadromous", "dci_d")):
+            r = H.remove_barriers(dem, st, dams, 3, direction=direction, objective=objective)
+            assert r.gap == 0 and r.curve["cost"].iloc[0] == 0 and r.curve["cost"].is_monotonic_increasing
+            before, row = H.dci(dem, st, dams, direction=direction).table.iloc[0], r.table.iloc[0]
+            assert close(row["dci_p"], before["dci_p"]) and close(row["dci_d"], before["dci_d"])
+            assert row["barriers"] == 4    # the two dams on one cell are two barriers
+            left = dams.assign(passability=np.where(r.barriers["removed"] == 1, 1.0, dams["passability"]))
+            after = H.dci(dem, st, left, direction=direction).table.iloc[0]
+            assert close(row[f"{column}_after"], after[column]) and close(r.curve["dci"].iloc[-1], after[column])
+            assert dams["cost"][r.barriers["removed"] == 1].sum() == r.curve["cost"].iloc[-1] == row["cost"] <= 3
+
+
+def test_remove_barriers_costs_ladders_and_errors():
+    dem, st, dams = _river_with_dams(passability=[0.0, 0.0, 0.0])
+    r = H.remove_barriers(dem, st, dams, 2)    # no costs: two barriers
+    assert r.curve["cost"].tolist() == [0, 1, 2] == r.curve["removed"].tolist()
+    keep = H.remove_barriers(dem, st, dams.assign(price=[1.0, np.nan, 1.0]), 9, cost="price")
+    assert keep.barriers["removed"].tolist() == [1, 0, 1] and np.isnan(keep.barriers["first_cost"][1])
+    ladder = H.remove_barriers(dem, st, dams.assign(pass_after=[0.5, 0.5, 0.5]), 3)
+    assert ladder.curve["dci"].iloc[-1] < H.remove_barriers(dem, st, dams, 3).curve["dci"].iloc[-1]
+    assert close(ladder.table["dci_p_after"].iloc[0],
+                 H.dci(dem, st, dams.assign(passability=0.5)).table["dci_p"].iloc[0])
+    with pytest.raises(ValueError, match="no column 'price'"):
+        H.remove_barriers(dem, st, dams, 1, cost="price")
+    for bad in ({"budget": -1}, {"budget": 1, "objective": "both"}, {"budget": 1, "direction": "up"},
+                {"budget": 1, "max_sets": 1}):
+        with pytest.raises(ValueError):
+            H.remove_barriers(dem, st, dams, **bad)
+    with pytest.raises(ValueError, match="0 or more"):
+        H.remove_barriers(dem, st, dams.assign(cost=[1, -1, 1]), 2)
