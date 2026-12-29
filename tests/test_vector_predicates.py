@@ -2,7 +2,6 @@
 """tf.vector: predicates, selection by location, joins and nearest, against geopandas and by hand."""
 
 import numpy as np
-import pandas as pd
 import pytest
 
 import terraflux as tf
