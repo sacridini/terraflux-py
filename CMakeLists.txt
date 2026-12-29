@@ -247,6 +247,7 @@ if(TERRAFLUX_MILP)
         src/cpp/opt/milp.cpp
         src/cpp/opt/patch.cpp
         src/cpp/opt/proxirr.cpp
+        src/cpp/opt/transport.cpp
         src/cpp/opt/wide.cpp
         src/cpp/opt/zones.cpp
         src/cpp/opt/zones_wide.cpp

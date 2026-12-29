@@ -27,6 +27,7 @@
 #include "opt/milp.hpp"
 #include "opt/patch.hpp"
 #include "opt/proxirr.hpp"
+#include "opt/transport.hpp"
 #include "opt/wide.hpp"
 #include "opt/zones.hpp"
 #include "opt/zones_wide.hpp"
@@ -364,6 +365,32 @@ opt::eval::Csc csc_of(const Ints& start, const Ints& index, const Doubles& value
 namespace opt {
 
 void register_python(py::module_& m) {
+    m.def(
+        "opt_transport",
+        [](const Doubles& need, const Doubles& offer, const Ints& start,
+           const py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>& seller, const Doubles& cost) {
+            const i64 nb = need.size(), ns = offer.size(), m = cost.size();
+            if (start.size() != nb + 1 || seller.size() != m || start.data()[0] != 0 || start.data()[nb] != m) {
+                throw std::invalid_argument("the pairs: start (a value per buyer and one more), seller and cost");
+            }
+            for (i64 i = 0; i < nb; ++i) {
+                if (start.data()[i] > start.data()[i + 1]) throw std::invalid_argument("start must not decrease");
+            }
+            for (i64 e = 0; e < m; ++e) {
+                if (seller.data()[e] < 0 || seller.data()[e] >= ns) throw std::invalid_argument("a seller out of range");
+            }
+            Doubles flow(m);
+            i64 pivots = 0;
+            {
+                py::gil_scoped_release release;
+                pivots = transport(need.data(), nb, offer.data(), ns, start.data(), seller.data(), cost.data(),
+                                   flow.mutable_data());
+            }
+            return py::make_tuple(flow, pivots);
+        },
+        py::arg("need"), py::arg("offer"), py::arg("start"), py::arg("seller"), py::arg("cost"),
+        "What each buyer needs taken from the sellers' offers over the pairs (CSR by buyer): the most in all, then the "
+        "least amount times cost, by the network simplex (opt/transport.hpp); the amounts and the pivots.");
     m.def(
         "opt_marxan",
         [](const Doubles& cost, const py::array_t<int, py::array::c_style | py::array::forcecast>& status,

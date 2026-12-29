@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _core
 from ._save import Saveable
 
 __all__ = ["APP", "APP_KINDS", "Compensation", "ReservaLegal", "app", "compensate", "consolidated_lake",
@@ -502,29 +503,6 @@ def _majority(values: np.ndarray, inv: np.ndarray, k: int) -> np.ndarray:
     return out
 
 
-def _transport(need, offer, i, j, distance):
-    """The areas moved between the pairs (i, j): the most in all, then the least area times distance."""
-    from scipy import sparse
-    from scipy.optimize import linprog
-
-    n = len(i)
-    if n == 0:
-        return np.zeros(0)
-    at = np.arange(n)
-    a = sparse.vstack([sparse.csr_matrix((np.ones(n), (i, at)), shape=(len(need), n)),
-                       sparse.csr_matrix((np.ones(n), (j, at)), shape=(len(offer), n))], format="csr")
-    b = np.concatenate([need, offer])
-    most = linprog(-np.ones(n), A_ub=a, b_ub=b, method="highs")
-    if most.status != 0:
-        raise RuntimeError(f"the compensation was not solved: {most.message}")
-    total = -most.fun
-    least = linprog(distance, A_ub=sparse.vstack([a, -np.ones((1, n))], format="csr"),
-                    b_ub=np.append(b, -total * (1 - 1e-9)), method="highs")
-    if least.status != 0:
-        raise RuntimeError(f"the compensation was not solved: {least.message}")
-    return np.round(least.x, 6)    # the solver's feasibility is 1e-7
-
-
 def compensate(properties, reserve, *, biome=None, state=None, priority=None, max_distance: float | None = None,
                small_quotas: bool = False) -> Compensation:
     """The Reserva Legal's deficits made up for with other properties' surplus (Lei 12.651/2012, art. 66).
@@ -619,7 +597,7 @@ def compensate(properties, reserve, *, biome=None, state=None, priority=None, ma
     for b in np.unique(kind[~np.isnan(kind)]):
         buy = np.nonzero((kind == b) & (need_in > 0))[0]
         sell = np.nonzero((kind == b) & (offer_in > 0))[0]
-        if len(buy) * len(sell) > 20_000_000 and max_distance is None:
+        if len(buy) * len(sell) > 50_000_000 and max_distance is None:
             raise ValueError(f"{len(buy)} x {len(sell)} pairs of properties in a biome: give max_distance")
         i, j = [], []
         for q, a in enumerate(buy):    # the pairs the law and the distance allow
@@ -633,8 +611,9 @@ def compensate(properties, reserve, *, biome=None, state=None, priority=None, ma
             continue
         i, j = np.concatenate(i), np.concatenate(j)
         d = np.hypot(x[sell[j]] - x[buy[i]], y[sell[j]] - y[buy[i]])
-        area = _transport(need_in[buy], offer_in[sell], i, j, d)
-        for q in np.nonzero(area > 0)[0]:
+        start = np.concatenate([[0], np.cumsum(np.bincount(i, minlength=len(buy)))])
+        area, _ = _core.opt_transport(need_in[buy], offer_in[sell], start, j.astype(np.int32), d)
+        for q in np.nonzero(area > 1e-9)[0]:
             pairs.append((buy[i[q]], sell[j[q]], area[q], d[q], b))
     a = np.array([v[0] for v in pairs], dtype=np.int64)
     z = np.array([v[1] for v in pairs], dtype=np.int64)

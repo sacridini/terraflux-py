@@ -210,3 +210,44 @@ def test_the_compensation_is_the_best_there_is():
         assert (r.pairs["area_ha"] * r.pairs["distance"]).sum() == pytest.approx(nx.cost_of_flow(g, flow) / 1000, rel=1e-5)
         assert (r.properties["used_ha"] <= r.properties["offer_ha"] + 1e-6).all()
         assert (r.properties["compensated_ha"] <= r.properties["compensable_ha"] + 1e-6).all()
+
+
+def test_transport_against_highs():
+    """The network simplex against two linear programmes of HiGHS: the most in all, then the least cost."""
+    from scipy.optimize import linprog
+    from scipy.sparse import coo_matrix
+
+    from terraflux import _core
+
+    rng = np.random.default_rng(11)
+    for _ in range(60):
+        nb, ns = rng.integers(1, 9, 2)
+        need, offer = rng.integers(1, 30, nb) / 2.0, rng.integers(1, 30, ns) / 2.0
+        i, j = np.nonzero(rng.random((nb, ns)) < rng.uniform(0.2, 1))
+        cost = rng.integers(0, 40, len(i)).astype(float)
+        start = np.concatenate([[0], np.cumsum(np.bincount(i, minlength=nb))])
+        flow, _ = _core.opt_transport(need, offer, start, j.astype(np.int32), cost)
+        assert flow.shape == cost.shape
+        if len(i) == 0:
+            continue
+        assert (flow >= 0).all()
+        assert (np.bincount(i, flow, nb) <= need + 1e-9).all()
+        assert (np.bincount(j, flow, ns) <= offer + 1e-9).all()
+        m = len(i)
+        limits = coo_matrix((np.ones(2 * m), (np.r_[i, nb + j], np.r_[np.arange(m), np.arange(m)])),
+                            shape=(nb + ns, m)).tocsr()
+        room = np.r_[need, offer]
+        most = -linprog(-np.ones(m), A_ub=limits, b_ub=room, method="highs").fun
+        least = linprog(cost, A_ub=limits, b_ub=room, A_eq=np.ones((1, m)), b_eq=[most], method="highs").fun
+        assert flow.sum() == pytest.approx(most, abs=1e-6)
+        assert flow @ cost == pytest.approx(least, abs=1e-6)
+
+
+def test_transport_refuses_pairs_that_do_not_fit():
+    from terraflux import _core
+
+    one = np.ones(1)
+    with pytest.raises((ValueError, RuntimeError)):
+        _core.opt_transport(one, one, np.array([0, 1]), np.array([3], dtype=np.int32), one)
+    with pytest.raises((ValueError, RuntimeError)):
+        _core.opt_transport(one, one, np.array([0, 2]), np.array([0], dtype=np.int32), one)
