@@ -19,6 +19,11 @@ in a new major version.
   `--userns=keep-id`), with a home, cache and configuration it can write; tini as its init (`docker stop` and Ctrl+C
   reach Python); the version, title and documentation in its labels; `--build-arg BUILD_JOBS=N` caps the compiler's
   parallel jobs.
+- `tf.forest_code.compensate`: the Reserva Legal's deficits made up for with other properties' surplus, as art. 66 of
+  Brazil's Forest Code allows (the same biome, another state only in priority areas, what was cleared by 22 July 2008):
+  the most area compensated, as near as it can be. `reserve`'s table has `deficit_2008_ha`, the deficit of that date.
+- `tf.surface.tableland`: the strips of 100 m along the edges of tablelands and chapadas, up to the break line of the
+  relief (art. 4, VIII); `tf.forest_code.app(tablelands=)` takes them as a kind of APP of its own (9).
 - `tf.hydro.remove_barriers`: the dams, weirs and culverts to remove (or to treat, with `pass_after`) under a budget. The
   best set for every cost up to it, for the potamodromous or the diadromous DCI, by dynamic programming on the river's
   tree; `gap` is 0 when the sets are proven the best.

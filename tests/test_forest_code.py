@@ -4,6 +4,7 @@ force), the margins of rivers by width and of lakes by area, springs, the consol
 fiscal modules, and the Reserva Legal's balance with art. 15's APP and art. 67's small properties."""
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -109,3 +110,103 @@ def test_the_reserva_legal_balance():
     sm = grid(np.where(c < 10, 80.0, 20.0), 100)
     t4 = tf.forest_code.reserve(props, veg, share=sm).table
     assert (t4.loc[0, "share"], t4.loc[0, "deficit_ha"]) == (80, 50)
+
+
+# -- the tablelands' edges ------------------------------------------------------------------------------------------------
+
+def test_the_strip_of_a_tableland():
+    """A mesa of 500 x 750 m, cells of 25 m: 100 m inside its brink all around, nothing on the cliff or its foot."""
+    z = np.full((40, 60), 500.0)
+    z[10:30, 15:45] = 620.0
+    r = tf.surface.tableland(z, extent=(0, 1500, 0, 1000))
+    want = np.zeros(z.shape)
+    want[10:30, 15:45] = 1
+    want[14:26, 19:41] = 0
+    assert np.array_equal(r.app.values, want)
+    assert len(r.table) == 1 and r.table["elevation"][0] == 620
+    # a wider strip, a mesa too small and an escarpment too steep to be one
+    wide = tf.surface.tableland(z, extent=(0, 1500, 0, 1000), width=200)
+    assert wide.app.values[10:30, 15:45].sum() == 600 - 4 * 14
+    assert np.nansum(tf.surface.tableland(z, extent=(0, 1500, 0, 1000), min_area=40).app.values) == 0
+    assert np.nansum(tf.surface.tableland(z, extent=(0, 1500, 0, 1000), scarp=80).app.values) == 0
+    # a hillside with no escarpment
+    y = np.arange(40)[:, None] * np.ones((1, 60))
+    assert np.nansum(tf.surface.tableland(y * 5.0, extent=(0, 1500, 0, 1000)).app.values) == 0
+    with pytest.raises(ValueError, match="scarp"):
+        tf.surface.tableland(z, scarp=90)
+
+
+def test_tablelands_are_a_kind_of_app():
+    a = tf.forest_code.app(tablelands=grid([[1.0, 0.0], [1.0, 1.0]]), slope=grid([[50.0, 50.0], [2.0, np.nan]]))
+    assert a.app.values.tolist() == [[5.0, 5.0], [9.0, 9.0]]
+    assert a.table["name"].tolist()[-1] == "tableland" and a.table["cells"].tolist()[-1] == 3
+
+
+# -- the compensation between properties ----------------------------------------------------------------------------------
+
+def _balance(need, offer, old=None, modules=100.0):
+    n = len(need)
+    return pd.DataFrame({"property": np.arange(1.0, n + 1), "modules": modules, "counted_ha": 7.0,
+                         "deficit_ha": np.asarray(need, float), "surplus_ha": np.asarray(offer, float),
+                         "deficit_2008_ha": np.asarray(need if old is None else old, float)})
+
+
+def test_the_compensation_follows_article_66():
+    ids = grid([[1.0, 2.0, 3.0, 4.0]] * 2, 100)
+    b = _balance([10, 0, 0, 0], [0, 6, 50, 3])
+    run = tf.forest_code.compensate
+    # the nearest first, then the others
+    near = run(ids, b)
+    assert near.pairs[["property", "offered_by", "area_ha", "distance"]].to_numpy().tolist() == [
+        [1, 2, 6, 100], [1, 3, 4, 200]]
+    assert near.balance.values.tolist() == [[0, 0, 46, 3]] * 2
+    # only in the same biome, and in another state only in a priority area
+    biome, state = grid([[1.0, 2.0, 2.0, 1.0]] * 2, 100), grid([[1.0, 2.0, 2.0, 1.0]] * 2, 100)
+    assert run(ids, b, biome=biome).pairs["offered_by"].tolist() == [4]
+    assert run(ids, b, biome=biome).biomes["uncovered_ha"].tolist() == [7, 0]
+    assert run(ids, b, state=state).pairs["offered_by"].tolist() == [4]
+    assert run(ids, b, state=state, priority=grid([[0.0, 0.0, 1.0, 0.0]] * 2, 100)).pairs["area_ha"].tolist() == [10]
+    # what was cleared after 2008 is not compensated
+    p = run(ids, _balance([10, 0, 0, 0], [0, 6, 50, 3], old=[4, 0, 0, 0])).properties
+    assert p.loc[0, ["compensable_ha", "compensated_ha", "remaining_ha"]].tolist() == [4, 4, 6]
+    assert run(ids, b, max_distance=150).pairs["area_ha"].tolist() == [6]
+    # the quotas of the small properties
+    small = b.assign(modules=[100, 2, 100, 100])
+    assert run(ids, small, small_quotas=True).pairs["area_ha"].tolist() == [7, 3]
+    with pytest.warns(UserWarning, match="22 July 2008"):
+        run(ids, b.drop(columns="deficit_2008_ha"))
+    with pytest.raises(ValueError, match="not those of the balance"):
+        run(ids, b.iloc[:3])
+
+
+def test_the_most_area_comes_before_the_nearest():
+    # 2 can only be served by 3, which is also the nearest of 1: 1 goes farther so that both are served
+    ids = grid([[4.0, 0.0, 1.0, 3.0, 2.0]] * 2, 100)
+    r = tf.forest_code.compensate(ids, _balance([5, 5, 0, 0], [0, 0, 5, 5]), max_distance=210)
+    assert r.pairs[["property", "offered_by"]].to_numpy().tolist() == [[1, 4], [2, 3]]
+
+
+def test_the_compensation_is_the_best_there_is():
+    """Against networkx's minimum cost flow, in whole hectares."""
+    nx = pytest.importorskip("networkx")
+    rng = np.random.default_rng(3)
+    for _ in range(8):
+        n = 24
+        ids = grid(rng.permutation(np.arange(1.0, 37)).reshape(6, 6), 100)
+        need = np.where(np.arange(36) < n // 2, rng.integers(0, 12, 36), 0)
+        offer = np.where(np.arange(36) >= n // 2, rng.integers(0, 9, 36), 0)
+        r = tf.forest_code.compensate(ids, _balance(need, offer), max_distance=260)
+        row, col = np.unravel_index(np.argsort(ids.values.ravel()), (6, 6))
+        g = nx.DiGraph()
+        for a in range(36):
+            g.add_edge("s", ("b", a), capacity=int(need[a]), weight=0)
+            g.add_edge(("o", a), "t", capacity=int(offer[a]), weight=0)
+            for b in range(36):
+                d = 100 * np.hypot(row[a] - row[b], col[a] - col[b])
+                if need[a] and offer[b] and d <= 260:
+                    g.add_edge(("b", a), ("o", b), weight=round(d * 1000))
+        flow = nx.max_flow_min_cost(g, "s", "t")
+        assert r.pairs["area_ha"].sum() == pytest.approx(sum(flow["s"].values()), abs=1e-4)
+        assert (r.pairs["area_ha"] * r.pairs["distance"]).sum() == pytest.approx(nx.cost_of_flow(g, flow) / 1000, rel=1e-5)
+        assert (r.properties["used_ha"] <= r.properties["offer_ha"] + 1e-6).all()
+        assert (r.properties["compensated_ha"] <= r.properties["compensable_ha"] + 1e-6).all()

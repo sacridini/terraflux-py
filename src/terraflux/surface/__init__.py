@@ -30,6 +30,7 @@ from ._hybrid import flat_area, sdq, sdq6, sdr, surface_area
 from ._metrics import list_metrics, metrics
 from ._plane import best_fit_plane, fit_plane, remove_plane
 from ._spatial import aacf, scl, sfd, srw, std, stxr
+from ._tableland import Tableland, tableland
 from ._terrain import curvature, dissection, hli, hsp, spherical_sd, srr, terrain, tpi, trasp, tri, vrm
 from ._viewshed import viewshed
 from ._window import window_metrics
@@ -38,6 +39,7 @@ __all__ = [
     "GEOMORPHON_FORMS",
     "Geomorphons",
     "Hilltop",
+    "Tableland",
     "aacf",
     "bearing_area",
     "best_fit_plane",
@@ -85,6 +87,7 @@ __all__ = [
     "sv",
     "svi",
     "svk",
+    "tableland",
     "terrain",
     "tpi",
     "trasp",
