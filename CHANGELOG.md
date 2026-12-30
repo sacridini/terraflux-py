@@ -6,6 +6,8 @@ in a new major version.
 
 ## [Unreleased]
 
+## [1.64.0] - 2026-12-30
+
 ### Added
 - `terraflux-py slurm --container {auto,none,PATH}`: the job array's tasks run inside an Apptainer image.
   `auto` (the default) uses the image `terraflux-py slurm` itself runs in, so that
