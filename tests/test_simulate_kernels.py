@@ -36,11 +36,12 @@ def ref_allow_matrix(x, hist, classes, cd, rules):
 
 
 def ref_auto_convert(x, prob, classes, mask):
+    # as lulcc's autoconvert, but a restricted cell keeps its class whatever the rules say (lulcc converts it)
     index = {c: k for k, c in enumerate(classes)}
     lu = np.array([index[v] for v in x])
     own = prob[np.arange(x.size), lu]
     out = np.full(x.size, np.nan)
-    gone = np.isnan(own)
+    gone = np.isnan(own) & (mask != 0)
     if gone.any():
         p = prob[gone]
         best = np.where(np.isnan(p), -np.inf, p)
@@ -48,7 +49,7 @@ def ref_auto_convert(x, prob, classes, mask):
         has = (best > -1).any(axis=1)
         values = np.asarray(classes, dtype=np.float64)[arg]
         out[gone] = np.where(has, values, x[gone])
-    keep = ~gone & (mask == 0)
+    keep = mask == 0
     out[keep] = x[keep]
     return out
 
